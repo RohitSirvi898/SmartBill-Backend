@@ -400,9 +400,20 @@ export const handleInvoiceJobFailure = async (
     return Boolean(updated);
 };
 
-const startWorker = async () => {
-    assertRuntimeEnv("worker");
-    await connectDB();
+let workerStarted = false;
+
+export const startWorker = async () => {
+    if (workerStarted) {
+        return;
+    }
+    workerStarted = true;
+    try {
+        assertRuntimeEnv("worker");
+        await connectDB();
+    } catch (error) {
+        workerStarted = false;
+        throw error;
+    }
 
     const worker = new Worker<InvoiceJobData>(INVOICE_QUEUE_NAME, processInvoice, {
         connection: workerRedisConnection,
@@ -449,6 +460,7 @@ const startWorker = async () => {
     const shutdown = async () => {
         clearInterval(reconcileTimer);
         setWorkerReady(false);
+        workerStarted = false;
         await worker.close();
         await closeInvoiceQueue().catch(() => undefined);
         process.exit(0);
@@ -456,15 +468,3 @@ const startWorker = async () => {
     process.once("SIGTERM", shutdown);
     process.once("SIGINT", shutdown);
 };
-
-const isDirectExecution =
-    typeof process.argv[1] === "string" &&
-    (process.argv[1].endsWith("invoiceWorker.ts") ||
-        process.argv[1].endsWith("invoiceWorker.js"));
-
-if (isDirectExecution) {
-    startWorker().catch((error) => {
-        console.error("Invoice worker failed to start:", error);
-        process.exit(1);
-    });
-}

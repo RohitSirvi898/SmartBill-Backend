@@ -14,7 +14,7 @@ module.exports = {
     },
     {
       name: "smartbill_invoice_worker",
-      script: "./dist/workers/invoiceWorker.js",
+      script: "./dist/workers/invoiceWorker.main.js",
       instances: 1,
       exec_mode: "fork",
       env: {
