@@ -24,16 +24,34 @@ jest.unstable_mockModule('../utils/AWS_S3.js', () => ({
     uploadFileToS3: mockUploadFileToS3,
     getFileViewUrl: mockGetFileViewUrl,
     deleteFileFromS3: mockDeleteFileFromS3,
+    getInvoiceObjectBuffer: jest.fn(async () => ({ buffer: tinyPngBuffer, contentType: 'image/png' })),
 }));
 
 jest.unstable_mockModule('../queues/invoice.queue.js', () => ({
     INVOICE_QUEUE_NAME: 'invoice-processing',
     INVOICE_QUEUE_RATE_LIMIT: { max: 15, duration: 60_000 },
+    INVOICE_ENQUEUE_TIMEOUT_MS: 2500,
+    buildInvoiceJobId: (id: string, gen: number) => `inv_${id}_g${gen}`,
+    closeInvoiceQueue: jest.fn(async () => undefined),
+    isClosedRedisConnectionError: jest.fn(() => false),
+    withTimeout: async <T>(p: Promise<T>) => p,
+    getQueueDiagnostics: jest.fn(async () => ({ available: true, counts: {} })),
     redisConnection: {},
+    workerRedisConnection: {},
+    producerRedisConnection: {},
     getInvoiceQueue: () => ({ add: mockQueueAdd }),
 }));
 
 jest.unstable_mockModule('../utils/gemini.js', () => ({
+    OcrExtractionError: class OcrExtractionError extends Error {
+        code: string;
+        retryable: boolean;
+        constructor(code: string, message: string, retryable: boolean) {
+            super(message);
+            this.code = code;
+            this.retryable = retryable;
+        }
+    },
     extractedInvoiceData: mockExtractInvoice,
 }));
 
@@ -559,6 +577,9 @@ describe('Phase 1.1 — Independent Review Corrections', () => {
     describe('7. Upload signature, PDF separation & static /temp blocking', () => {
         it('should reject spoofed MIME types, invalid PDFs, and invoice PDFs while cleaning temp files', async () => {
             const { token } = await createUserWithToken('9100000008');
+            const beforeFiles = fs.existsSync(PRIVATE_UPLOAD_TEMP_DIR)
+                ? new Set(fs.readdirSync(PRIVATE_UPLOAD_TEMP_DIR))
+                : new Set<string>();
 
             const spoofedPng = await request(app)
                 .post('/api/v1/invoices/create')
@@ -579,7 +600,8 @@ describe('Phase 1.1 — Independent Review Corrections', () => {
             expect(pdfInvoice.status).toBe(400);
 
             if (fs.existsSync(PRIVATE_UPLOAD_TEMP_DIR)) {
-                expect(fs.readdirSync(PRIVATE_UPLOAD_TEMP_DIR)).toHaveLength(0);
+                const leftover = fs.readdirSync(PRIVATE_UPLOAD_TEMP_DIR).filter((f) => !beforeFiles.has(f));
+                expect(leftover).toHaveLength(0);
             }
         });
 

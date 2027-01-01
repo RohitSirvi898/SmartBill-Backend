@@ -20,6 +20,7 @@ const config: Config = {
     },
     setupFilesAfterEnv: ['<rootDir>/src/tests/setup.ts'],
     testMatch: ['**/*.test.ts'],
+    testPathIgnorePatterns: ['/node_modules/', '\\.integration\\.test\\.ts$'],
     extensionsToTreatAsEsm: ['.ts'], // Treat .ts files as ESM
 };
 

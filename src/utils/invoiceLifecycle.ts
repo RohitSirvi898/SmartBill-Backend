@@ -88,6 +88,31 @@ export const detectLifecycleConflict = (invoice: InvoiceLifecycleFields): string
         return `unknown payment_status '${String(invoice.payment_status)}'`;
     }
 
+    // When both explicit lifecycle fields exist, legacy status must not contradict them.
+    if (hasOcr && hasPayment) {
+        if (
+            invoice.ocr_status === "VERIFIED" &&
+            invoice.payment_status === "UNPAID" &&
+            !LEGACY_PAYABLE_STATUSES.includes(legacyStatus as InvoiceStatus)
+        ) {
+            return `explicit lifecycle (VERIFIED, UNPAID) conflicts with legacy status '${legacyStatus}'`;
+        }
+        if (
+            invoice.ocr_status === "VERIFIED" &&
+            invoice.payment_status === "PAID" &&
+            NON_PAYABLE_OCR_STATUSES.includes(legacyStatus as InvoiceStatus)
+        ) {
+            return `explicit lifecycle (VERIFIED, PAID) conflicts with legacy status '${legacyStatus}'`;
+        }
+        if (
+            invoice.ocr_status !== "VERIFIED" &&
+            invoice.payment_status === "NOT_APPLICABLE" &&
+            legacyStatus !== invoice.ocr_status
+        ) {
+            return `explicit lifecycle (${invoice.ocr_status}, NOT_APPLICABLE) conflicts with legacy status '${legacyStatus}'`;
+        }
+    }
+
     // Partially populated explicit lifecycle fields are ambiguous unless legacy status agrees.
     if (hasOcr !== hasPayment) {
         if (hasOcr && invoice.ocr_status === "VERIFIED" && !LEGACY_VISIBLE_SUPPLIER_STATUSES.includes(legacyStatus as InvoiceStatus)) {

@@ -12,12 +12,21 @@ jest.unstable_mockModule('../utils/AWS_S3.js', () => ({
     uploadFileToS3: jest.fn(async () => ({ ETag: '"mock"' })),
     getFileViewUrl: mockGetFileViewUrl,
     deleteFileFromS3: jest.fn(async () => ({})),
+    getInvoiceObjectBuffer: jest.fn(async () => ({ buffer: Buffer.alloc(0), contentType: 'image/png' })),
 }));
 
 jest.unstable_mockModule('../queues/invoice.queue.js', () => ({
     INVOICE_QUEUE_NAME: 'invoice-processing',
     INVOICE_QUEUE_RATE_LIMIT: { max: 15, duration: 60_000 },
+    INVOICE_ENQUEUE_TIMEOUT_MS: 2500,
+    buildInvoiceJobId: (id: string, gen: number) => `inv_${id}_g${gen}`,
+    closeInvoiceQueue: jest.fn(async () => undefined),
+    isClosedRedisConnectionError: jest.fn(() => false),
+    withTimeout: async <T>(p: Promise<T>) => p,
+    getQueueDiagnostics: jest.fn(async () => ({ available: true, counts: {} })),
     redisConnection: {},
+    workerRedisConnection: {},
+    producerRedisConnection: {},
     getInvoiceQueue: () => ({ add: jest.fn(async () => ({ id: 'job-1' })) }),
 }));
 

@@ -167,11 +167,21 @@ export const refreshAccessToken = async (req: Request, res: Response, next: Next
 export const updateFcmToken = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
         const { fcmToken } = req.body;
-        const user = await UserModel.findById(req.user._id);
-        if(!user){
-            throw new ApiError(404,"User not found")
+        if (fcmToken !== null && fcmToken !== undefined && typeof fcmToken !== "string") {
+            throw new ApiError(400, "fcmToken must be a string or null");
         }
-        user.fcmToken = fcmToken || user.fcmToken;
+
+        const user = await UserModel.findById(req.user._id);
+        if (!user) {
+            throw new ApiError(404, "User not found");
+        }
+
+        if (fcmToken === null || (typeof fcmToken === "string" && !fcmToken.trim())) {
+            user.fcmToken = null as unknown as string;
+        } else if (typeof fcmToken === "string") {
+            user.fcmToken = fcmToken.trim();
+        }
+
         await user.save();
         res.status(200).json(new ApiResponse({}, "FCM Token synced successfully"));
     } catch (error) {

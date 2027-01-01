@@ -7,7 +7,8 @@
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
-    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --maxWorkers=2",
+    "test:integration": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.integration.config.ts --runInBand",
     "dev": "nodemon --exec tsx src/index.ts",
     "worker:invoices": "tsx src/workers/invoiceWorker.ts",
     "build": "tsc && tsc-alias",

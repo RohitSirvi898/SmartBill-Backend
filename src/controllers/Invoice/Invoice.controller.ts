@@ -1,5 +1,6 @@
 import { ApiError } from "../../utils/ApiError.js";
 import { NextFunction, Request, Response } from "express";
+import crypto from "crypto";
 import fs from "fs";
 import mongoose from "mongoose";
 import {
@@ -11,7 +12,9 @@ import { ApiResponse } from "../../utils/ApiResponse.js";
 import { SupplierModel } from "../../models/Supplier/index.js";
 import { InvoiceModel } from "../../models/Invoice/index.js";
 import { PaymentModel } from "../../models/Payment/index.js";
-import { getInvoiceQueue } from "../../queues/invoice.queue.js";
+import { UserModel } from "../../models/User/index.js";
+import { getQueueDiagnostics } from "../../queues/invoice.queue.js";
+import { tryEnqueueInvoiceJob } from "../../services/invoiceEnqueue.service.js";
 import {
     INVOICE_ALLOWED_MIME_TYPES,
     removeTempFile,
@@ -22,9 +25,11 @@ import {
     getInvoiceQueryByStatus,
     getNeedsReviewInvoiceFilter,
     getPayableInvoiceFilter,
+    getProcessingInvoiceFilter,
     getVerifiedOrPaidInvoiceFilter,
     resolveInvoiceLifecycle,
 } from "../../utils/invoiceLifecycle.js";
+import { resolveDueDateForVerification } from "../../utils/dueDate.js";
 import {
     assertValidObjectId,
     computeUpdatedBalance,
@@ -138,9 +143,11 @@ interface VerificationFields {
     hasTotalInput: boolean;
     hasDateInput: boolean;
     hasInvoiceNumberInput: boolean;
+    hasDueDateInput?: boolean;
     submittedMerchant?: string;
     submittedTotal?: number;
     submittedDate?: Date;
+    submittedDueDate?: unknown;
     submittedInvoiceNumber?: string;
 }
 
@@ -219,6 +226,13 @@ const verifyInvoiceRecordAtomic = async (params: {
             throw new ApiError(409, "Only invoices awaiting review can be verified");
         }
 
+        const user = await UserModel.findById(userId).select("bill_expiry_days").session(session);
+        const dueDate = resolveDueDateForVerification(
+            invoiceDate,
+            fields.hasDueDateInput ? fields.submittedDueDate : undefined,
+            user?.bill_expiry_days
+        );
+
         const supplier = await findOrCreateSupplierInSession(userId, merchant, session);
 
         const updatedInvoice = await InvoiceModel.findOneAndUpdate(
@@ -234,14 +248,17 @@ const verifyInvoiceRecordAtomic = async (params: {
                     merchant,
                     invoice_number: invoiceNumber,
                     invoice_date: invoiceDate,
+                    due_date: dueDate,
                     total_amount: totalAmount,
                     ocr_status: "VERIFIED",
                     payment_status: "UNPAID",
                     status: "VERIFIED",
+                    enqueue_state: "NOT_REQUIRED",
                     ledger_applied: true,
                 },
                 $unset: {
                     processing_error: "",
+                    failure_code: "",
                 },
             },
             { new: true, session }
@@ -268,6 +285,14 @@ const verifyInvoiceRecordAtomic = async (params: {
     return { invoice: resultInvoice, alreadyVerified };
 };
 
+/**
+ * Accepts an invoice image upload. Returns `202 Accepted` ONLY after both:
+ * 1. The image is stored in the authenticated user's private S3 invoice namespace.
+ * 2. The MongoDB invoice document and durable `enqueue_state: "PENDING"` intent are persisted.
+ *
+ * A bounded best-effort enqueue is then attempted; if Redis is temporarily down,
+ * the upload stays durably queued in MongoDB for background reconciliation.
+ */
 export const createInvoice = async (req: Request, res: Response, next: NextFunction) => {
     const file = req.file;
     try {
@@ -286,9 +311,7 @@ export const createInvoice = async (req: Request, res: Response, next: NextFunct
         const fileBuffer = await fs.promises.readFile(file.path);
         await uploadFileToS3(fileBuffer, secureFileName, file.mimetype);
 
-        // A signed URL lets the worker retrieve a private S3 object without
-        // exposing AWS credentials. It lasts long enough for a queued burst.
-        const s3Url = await getFileViewUrl(secureFileName, 60 * 60 * 24 * 7);
+        const generation = 1;
         const invoice = await InvoiceModel.create({
             user_id: userId,
             image_url: secureFileName,
@@ -296,31 +319,16 @@ export const createInvoice = async (req: Request, res: Response, next: NextFunct
             ocr_status: "PROCESSING",
             payment_status: "NOT_APPLICABLE",
             ledger_applied: false,
+            processing_generation: generation,
+            enqueue_state: "PENDING",
+            enqueue_attempts: 0,
+            ocr_attempts: 0,
         });
 
-        try {
-            await getInvoiceQueue().add(
-                "extract-invoice",
-                { invoiceId: invoice._id.toString(), s3Url, mimeType: file.mimetype },
-                { jobId: invoice._id.toString() }
-            );
-        } catch (queueError) {
-            await InvoiceModel.findOneAndUpdate(
-                {
-                    _id: invoice._id,
-                    ocr_status: "PROCESSING",
-                },
-                {
-                    $set: {
-                        status: "FAILED",
-                        ocr_status: "FAILED",
-                        payment_status: "NOT_APPLICABLE",
-                        processing_error: "Unable to queue invoice for processing",
-                    },
-                }
-            );
-            throw queueError;
-        }
+        const enqueueResult = await tryEnqueueInvoiceJob({
+            invoiceId: invoice._id.toString(),
+            generation,
+        });
 
         return res.status(202).json(
             new ApiResponse(
@@ -329,8 +337,12 @@ export const createInvoice = async (req: Request, res: Response, next: NextFunct
                     status: "PROCESSING",
                     ocr_status: "PROCESSING",
                     payment_status: "NOT_APPLICABLE",
+                    processing_generation: generation,
+                    enqueue_state: enqueueResult.enqueued ? "ENQUEUED" : "PENDING",
                 },
-                "Invoice accepted for processing",
+                enqueueResult.enqueued
+                    ? "Invoice accepted for processing"
+                    : "Invoice accepted and queued for background dispatch",
                 202
             )
         );
@@ -440,6 +452,7 @@ export const verifyInvoice = async (req: Request, res: Response, next: NextFunct
         const hasDateInput =
             req.body.date !== undefined || req.body.invoice_date !== undefined;
         const hasInvoiceNumberInput = req.body.invoice_number !== undefined;
+        const hasDueDateInput = req.body.due_date !== undefined;
 
         const submittedMerchant = hasMerchantInput
             ? parseRequiredString(
@@ -473,9 +486,11 @@ export const verifyInvoice = async (req: Request, res: Response, next: NextFunct
                 hasTotalInput,
                 hasDateInput,
                 hasInvoiceNumberInput,
+                hasDueDateInput,
                 submittedMerchant,
                 submittedTotal,
                 submittedDate,
+                submittedDueDate: req.body.due_date,
                 submittedInvoiceNumber,
             },
         });
@@ -610,6 +625,313 @@ export const getInvoice = async (req: Request, res: Response, next: NextFunction
         const fileUrl = await getFileViewUrl(invoicedata.image_url);
 
         return res.status(200).json(new ApiResponse({ fileUrl, invoicedata }, "Data Fetched"));
+    } catch (error) {
+        next(error);
+    }
+};
+
+/**
+ * Transitions an eligible FAILED invoice back to PROCESSING with an incremented
+ * `processing_generation`, preventing concurrent retries and stale job overwrites.
+ * Optionally accepts a replacement invoice image file for retakes.
+ */
+export const retryInvoice = async (req: Request, res: Response, next: NextFunction) => {
+    const file = req.file;
+    try {
+        const userId = req.user?._id;
+        if (!userId) {
+            throw new ApiError(401, "User not found");
+        }
+
+        const invoiceId = assertValidObjectId(req.params.id, "invoice id");
+
+        const existing = await InvoiceModel.findOne({ _id: invoiceId, user_id: userId });
+        if (!existing) {
+            throw new ApiError(404, "Invoice not found");
+        }
+
+        if (detectLifecycleConflict(existing)) {
+            throw new ApiError(409, "Invoice has a conflicting lifecycle state and cannot be retried");
+        }
+
+        if (
+            existing.ledger_applied ||
+            existing.payment_id ||
+            resolveInvoiceLifecycle(existing).ocr_status !== "FAILED"
+        ) {
+            throw new ApiError(409, "Only failed invoices can be retried");
+        }
+
+        let replacementKey: string | undefined;
+        if (file) {
+            if (!file.path || !file.mimetype) {
+                throw new ApiError(400, "No valid replacement file uploaded");
+            }
+            await validateUploadedFileSignature(
+                file.path,
+                file.mimetype,
+                INVOICE_ALLOWED_MIME_TYPES
+            );
+            replacementKey = buildUserScopedS3Key(String(userId), "invoices", file.mimetype);
+            const buffer = await fs.promises.readFile(file.path);
+            await uploadFileToS3(buffer, replacementKey, file.mimetype);
+        }
+
+        const previousGeneration = existing.processing_generation;
+        const nextGeneration = (previousGeneration ?? 1) + 1;
+
+        const updateSet: Record<string, unknown> = {
+            status: "PROCESSING",
+            ocr_status: "PROCESSING",
+            payment_status: "NOT_APPLICABLE",
+            enqueue_state: "PENDING",
+            enqueue_claimed_until: null,
+            enqueue_claim_id: null,
+            ocr_claim_id: null,
+            ocr_claimed_until: null,
+            processing_generation: nextGeneration,
+        };
+        if (replacementKey) {
+            updateSet.image_url = replacementKey;
+        }
+
+        const generationMatch =
+            previousGeneration === undefined || previousGeneration === null
+                ? {
+                      $or: [
+                          { processing_generation: { $exists: false } },
+                          { processing_generation: null },
+                      ],
+                  }
+                : { processing_generation: previousGeneration };
+
+        const retried = await InvoiceModel.findOneAndUpdate(
+            {
+                $and: [
+                    { _id: invoiceId },
+                    { user_id: userId },
+                    { ledger_applied: { $ne: true } },
+                    { payment_id: null },
+                    generationMatch,
+                    {
+                        $or: [
+                            { ocr_status: "FAILED", payment_status: "NOT_APPLICABLE", status: "FAILED" },
+                            {
+                                $and: [
+                                    { $or: [{ ocr_status: { $exists: false } }, { ocr_status: null }] },
+                                    { $or: [{ payment_status: { $exists: false } }, { payment_status: null }] },
+                                    { status: "FAILED" },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+            {
+                $set: updateSet,
+                $unset: {
+                    processing_error: "",
+                    failure_code: "",
+                    enqueue_last_error: "",
+                    ocr_started_at: "",
+                    ocr_completed_at: "",
+                    ocr_duration_ms: "",
+                    enqueued_at: "",
+                },
+            },
+            { new: true }
+        );
+
+        if (!retried) {
+            throw new ApiError(409, "Invoice state changed concurrently; cannot retry");
+        }
+
+        const generation = retried.processing_generation ?? 1;
+        const enqueueResult = await tryEnqueueInvoiceJob({
+            invoiceId: String(retried._id),
+            generation,
+        });
+
+        return res.status(202).json(
+            new ApiResponse(
+                {
+                    invoiceId: retried._id,
+                    status: retried.status,
+                    ocr_status: retried.ocr_status,
+                    payment_status: retried.payment_status,
+                    processing_generation: generation,
+                    enqueue_state: enqueueResult.enqueued ? "ENQUEUED" : "PENDING",
+                },
+                enqueueResult.enqueued
+                    ? "Invoice retry accepted for processing"
+                    : "Invoice retry accepted and queued for background dispatch",
+                202
+            )
+        );
+    } catch (error) {
+        next(error);
+    } finally {
+        await removeTempFile(file?.path);
+    }
+};
+
+/**
+ * Transitions a FAILED invoice into NEEDS_REVIEW so the user can enter fields
+ * manually and complete approval via the existing atomic `/verify` endpoint.
+ */
+export const moveInvoiceToManualReview = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+    try {
+        const userId = req.user?._id;
+        if (!userId) {
+            throw new ApiError(401, "User not found");
+        }
+
+        const invoiceId = assertValidObjectId(req.params.id, "invoice id");
+
+        const existing = await InvoiceModel.findOne({ _id: invoiceId, user_id: userId });
+        if (!existing) {
+            throw new ApiError(404, "Invoice not found");
+        }
+
+        if (detectLifecycleConflict(existing)) {
+            throw new ApiError(
+                409,
+                "Invoice has a conflicting lifecycle state and cannot move to manual review"
+            );
+        }
+
+        const updated = await InvoiceModel.findOneAndUpdate(
+            {
+                _id: invoiceId,
+                user_id: userId,
+                ledger_applied: { $ne: true },
+                payment_id: null,
+                $or: [
+                    { ocr_status: "FAILED", payment_status: "NOT_APPLICABLE", status: "FAILED" },
+                    {
+                        $and: [
+                            { $or: [{ ocr_status: { $exists: false } }, { ocr_status: null }] },
+                            { $or: [{ payment_status: { $exists: false } }, { payment_status: null }] },
+                            { status: "FAILED" },
+                        ],
+                    },
+                ],
+            },
+            {
+                $set: {
+                    status: "NEEDS_REVIEW",
+                    ocr_status: "NEEDS_REVIEW",
+                    payment_status: "NOT_APPLICABLE",
+                    enqueue_state: "NOT_REQUIRED",
+                },
+                $unset: {
+                    processing_error: "",
+                    failure_code: "",
+                },
+            },
+            { new: true }
+        );
+
+        if (!updated) {
+            throw new ApiError(409, "Only failed invoices can be moved to manual review");
+        }
+
+        return res
+            .status(200)
+            .json(new ApiResponse(updated, "Invoice moved to manual review"));
+    } catch (error) {
+        next(error);
+    }
+};
+
+/**
+ * Returns strictly verified unpaid invoices with an explicit independent `due_date`.
+ * Paid, unverified, and historical invoices without `due_date` are conservatively excluded.
+ */
+export const getEligibleReminders = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const userId = req.user?._id;
+        if (!userId) {
+            throw new ApiError(401, "User not found");
+        }
+
+        const invoices = await InvoiceModel.find({
+            user_id: userId,
+            ...getPayableInvoiceFilter(),
+            due_date: { $type: "date" },
+        })
+            .select("_id supplier_id merchant invoice_number invoice_date due_date total_amount ocr_status payment_status status")
+            .sort({ due_date: 1 });
+
+        return res
+            .status(200)
+            .json(new ApiResponse(invoices, "Reminder-eligible invoices fetched"));
+    } catch (error) {
+        next(error);
+    }
+};
+
+/**
+ * Protected operational diagnostics endpoint. Fails closed when OPS_ADMIN_TOKEN
+ * is not configured and uses timing-safe header comparison.
+ */
+export const getInvoiceOpsStatus = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        if (!req.user?._id) {
+            throw new ApiError(401, "User not found");
+        }
+
+        const configuredOpsToken = (process.env.OPS_ADMIN_TOKEN || "").trim();
+        if (!configuredOpsToken) {
+            throw new ApiError(503, "Operational diagnostics endpoint is not configured");
+        }
+
+        const providedToken = (req.header("x-ops-token") || "").trim();
+        const expectedBuf = Buffer.from(configuredOpsToken, "utf8");
+        const providedBuf = Buffer.from(providedToken, "utf8");
+        if (
+            expectedBuf.length !== providedBuf.length ||
+            !crypto.timingSafeEqual(expectedBuf, providedBuf)
+        ) {
+            throw new ApiError(403, "Operational access forbidden");
+        }
+
+        const [queue, pendingEnqueueCount, processingCount, failedCount] = await Promise.all([
+            getQueueDiagnostics(),
+            InvoiceModel.countDocuments({
+                enqueue_state: "PENDING",
+                ...getProcessingInvoiceFilter(),
+            }),
+            InvoiceModel.countDocuments(getProcessingInvoiceFilter()),
+            InvoiceModel.countDocuments({
+                $or: [
+                    { ocr_status: "FAILED" },
+                    { ocr_status: { $exists: false }, status: "FAILED" },
+                ],
+            }),
+        ]);
+
+        return res.status(200).json(
+            new ApiResponse(
+                {
+                    queue,
+                    invoices: {
+                        pendingEnqueueCount,
+                        processingCount,
+                        failedCount,
+                    },
+                    workerMetrics: {
+                        available: false,
+                        reason: "Process-local worker metrics are not shared across API and worker processes",
+                    },
+                },
+                "Operational status fetched"
+            )
+        );
     } catch (error) {
         next(error);
     }
