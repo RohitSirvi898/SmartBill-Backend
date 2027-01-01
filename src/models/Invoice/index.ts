@@ -1,5 +1,10 @@
 import mongoose, {Schema, Model} from "mongoose";
 import {Invoice} from "./types/index.js";
+import {
+    ALL_INVOICE_STATUSES,
+    OCR_STATUSES,
+    PAYMENT_STATUSES,
+} from "../../utils/invoiceLifecycle.js";
 
 const InvoiceSchema: Schema<Invoice> = new Schema<Invoice>(
     {
@@ -13,9 +18,17 @@ const InvoiceSchema: Schema<Invoice> = new Schema<Invoice>(
         image_url: {type:String, required:true},
         status: {
             type:String,
-            enum:["PROCESSING","NEEDS_REVIEW","VERIFIED","FAILED","pending","unpaid","paid","overdue"],
+            enum: ALL_INVOICE_STATUSES,
             default:"PROCESSING",
             required:true,
+        },
+        ocr_status: {
+            type:String,
+            enum: OCR_STATUSES,
+        },
+        payment_status: {
+            type:String,
+            enum: PAYMENT_STATUSES,
         },
         payment_id: {type:mongoose.Types.ObjectId, ref:"Payment", default:null},
         ledger_applied: {type:Boolean, default:false},
@@ -24,5 +37,8 @@ const InvoiceSchema: Schema<Invoice> = new Schema<Invoice>(
     },
     {timestamps:true}
 )
+
+InvoiceSchema.index({ user_id: 1, ocr_status: 1, payment_status: 1 });
+InvoiceSchema.index({ user_id: 1, supplier_id: 1, payment_status: 1 });
 
 export const InvoiceModel: Model<Invoice> = mongoose.model<Invoice>("Invoice", InvoiceSchema);

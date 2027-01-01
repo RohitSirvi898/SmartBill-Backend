@@ -4,6 +4,7 @@ import { ApiResponse } from "../../utils/ApiResponse.js";
 import { SupplierModel } from "../../models/Supplier/index.js";
 import { InvoiceModel } from "../../models/Invoice/index.js";
 import mongoose from "mongoose";
+import { payableInvoiceAggExpr } from "../../utils/invoiceLifecycle.js";
 
 export const getSuppliersSummary = async (
     req: Request,
@@ -17,13 +18,26 @@ export const getSuppliersSummary = async (
             throw new ApiError(401, "User not found");
         }
 
+        const userObjectId = mongoose.Types.ObjectId.createFromHexString(String(user_id));
+
         const summary = await SupplierModel.aggregate([
-            { $match: { user_id: mongoose.Types.ObjectId.createFromHexString(String(user_id)) } },
+            { $match: { user_id: userObjectId } },
             {
                 $lookup: {
                     from: InvoiceModel.collection.name,
-                    localField: "_id",
-                    foreignField: "supplier_id",
+                    let: { supplierId: "$_id", userId: "$user_id" },
+                    pipeline: [
+                        {
+                            $match: {
+                                $expr: {
+                                    $and: [
+                                        { $eq: ["$supplier_id", "$$supplierId"] },
+                                        { $eq: ["$user_id", "$$userId"] },
+                                    ],
+                                },
+                            },
+                        },
+                    ],
                     as: "invoices",
                 },
             },
@@ -38,9 +52,7 @@ export const getSuppliersSummary = async (
                             $filter: {
                                 input: "$invoices",
                                 as: "invoice",
-                                cond: {
-                                    $in: ["$$invoice.status", ["unpaid", "pending", "overdue"]],
-                                },
+                                cond: payableInvoiceAggExpr("$$invoice"),
                             },
                         },
                     },

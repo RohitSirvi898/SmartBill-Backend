@@ -51,7 +51,7 @@ describe('User API', () => {
         it('should verify OTP and create user if not exists', async () => {
             const res = await request(app)
                 .post('/api/v1/users/verify')
-                .send({ phone: '1234567890', code: '123456' });
+                .send({ phone: '1234567890', code: '123456', deviceId: 'device-123' });
 
             expect(res.status).toBe(200);
             expect(res.body.message).toBe('OTP verified and User created successfully');
@@ -71,9 +71,24 @@ describe('User API', () => {
 
             const res = await request(app)
                 .post('/api/v1/users/verify')
-                .send({ phone: '1234567890', code: '000000' });
+                .send({ phone: '1234567890', code: '000000', deviceId: 'device-123' });
 
             expect(res.status).toBe(400);
+            expect(res.body.message).toBe('Invalid OTP');
+            expect((TwilioMock as any).mockCreateVerificationCheck).toHaveBeenCalledWith({
+                to: '1234567890',
+                code: '000000'
+            });
+        });
+
+        it('should return 400 if deviceId is missing', async () => {
+            const res = await request(app)
+                .post('/api/v1/users/verify')
+                .send({ phone: '1234567890', code: '123456' });
+
+            expect(res.status).toBe(400);
+            expect(res.body.message).toBe('Device ID is required');
+            expect((TwilioMock as any).mockCreateVerificationCheck).not.toHaveBeenCalled();
         });
     });
 

@@ -76,12 +76,12 @@ web_modules/
 # Yarn Integrity file
 .yarn-integrity
 
-# dotenv environment variable files
-.env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
+# Local credentials. Keep every secret-bearing file inside this directory.
+# One directory rule protects new providers without adding per-file entries.
+.secrets/
+
+# Private temporary upload storage
+tmp/
 
 # parcel-bundler cache (https://parceljs.org/)
 .cache
@@ -140,9 +140,5 @@ dist
 
 # SvelteKit build / generate output
 .svelte-kit
-
-# Firebase Admin SDK service account keys
-src/config/smartbill-notification-firebase-adminsdk-fbsvc-b986ff5a34.json
-src/config/firebase-service-account.json
 
 # End of https://www.toptal.com/developers/gitignore/api/node

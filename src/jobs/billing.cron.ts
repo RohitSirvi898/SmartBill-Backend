@@ -2,6 +2,7 @@ import cron from "node-cron";
 import { InvoiceModel } from "../models/Invoice/index.js";
 import { UserModel } from "../models/User/index.js";
 import { sendDueBillNotification } from "../services/notification.service.js";
+import { getPayableInvoiceFilter } from "../utils/invoiceLifecycle.js";
 
 // This cron job runs every day at 8:00 AM
 export const startBillingCronJobs = () => {
@@ -17,7 +18,7 @@ export const startBillingCronJobs = () => {
             const endOfDay = new Date(targetDate);
             endOfDay.setHours(23, 59, 59, 999);
             const dueInvoices = await InvoiceModel.find({
-                status: { $in: ['unpaid', 'VERIFIED'] },
+                ...getPayableInvoiceFilter(),
                 invoice_date: {
                     $gte: startOfDay,
                     $lte: endOfDay
