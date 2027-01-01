@@ -1,4 +1,4 @@
-import "../config/env.js";
+import { assertRuntimeEnv } from "../config/env.js";
 import crypto from "crypto";
 import { UnrecoverableError, Worker } from "bullmq";
 import connectDB from "../db/index.js";
@@ -384,6 +384,7 @@ export const handleInvoiceJobFailure = async (
 };
 
 const startWorker = async () => {
+    assertRuntimeEnv("worker");
     await connectDB();
 
     const worker = new Worker<InvoiceJobData>(INVOICE_QUEUE_NAME, processInvoice, {

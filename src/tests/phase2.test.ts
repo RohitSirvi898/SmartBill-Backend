@@ -355,10 +355,15 @@ describe('Phase 2 — Reliable Asynchronous OCR Pipeline', () => {
             expect(mockFirebaseSend).toHaveBeenCalledWith(
                 expect.objectContaining({
                     token: 'old-token',
+                    notification: {
+                        title: 'Invoice ready for review',
+                        body: 'Open SmartBill to review your uploaded invoice.',
+                    },
                     data: {
                         type: 'INVOICE_READY',
                         screen: 'verification',
                         invoiceId: 'inv-123',
+                        accountId: String(user._id),
                     },
                 })
             );

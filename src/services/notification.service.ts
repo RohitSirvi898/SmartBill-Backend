@@ -23,22 +23,23 @@ const clearStaleFcmTokenIfUnchanged = async (userId: string | undefined, staleTo
             { $set: { fcmToken: null } }
         );
     } catch (cleanupError) {
-        console.error("Failed to clear invalid FCM token:", cleanupError);
+        console.error(
+            "Failed to clear invalid FCM token:",
+            cleanupError instanceof Error ? cleanupError.message : "unknown error"
+        );
     }
 };
 
 export class NotificationService {
     async sendInvoiceReadyNotification(
         fcmToken: string,
-        merchant?: string,
+        _merchant?: string,
         invoiceId?: string,
         userId?: string
     ): Promise<{ sent: boolean; invalidTokenCleared?: boolean }> {
         try {
-            const body = merchant
-                ? `Your invoice from ${merchant} is ready for review.`
-                : "Your invoice is ready for review.";
-
+            // Privacy-conscious lock-screen copy: never expose merchant names,
+            // amounts, or invoice numbers on the device lock screen.
             const data: Record<string, string> = {
                 type: "INVOICE_READY",
                 screen: "verification",
@@ -46,11 +47,14 @@ export class NotificationService {
             if (invoiceId) {
                 data.invoiceId = String(invoiceId);
             }
+            if (userId) {
+                data.accountId = String(userId);
+            }
 
             await getFirebaseAdmin().messaging().send({
                 notification: {
                     title: "Invoice ready for review",
-                    body,
+                    body: "Open SmartBill to review your uploaded invoice.",
                 },
                 data,
                 token: fcmToken,
@@ -62,7 +66,10 @@ export class NotificationService {
                 return { sent: false, invalidTokenCleared: true };
             }
             // A transient FCM problem must never re-run expensive OCR work.
-            console.error("Error sending invoice-ready message:", error instanceof Error ? error.message : error);
+            console.error(
+                "Error sending invoice-ready message:",
+                error instanceof Error ? error.message : "unknown error"
+            );
             return { sent: false };
         }
     }
@@ -72,8 +79,8 @@ export const notificationService = new NotificationService();
 
 export const sendDueBillNotification = async (
     fcmToken: string,
-    supplierName: string,
-    amount: number,
+    _supplierName: string,
+    _amount: number,
     userId?: string,
     invoiceId?: string
 ): Promise<{ sent: boolean }> => {
@@ -85,11 +92,14 @@ export const sendDueBillNotification = async (
         if (invoiceId) {
             data.invoiceId = String(invoiceId);
         }
+        if (userId) {
+            data.accountId = String(userId);
+        }
 
         await getFirebaseAdmin().messaging().send({
             notification: {
-                title: "Bill Due Tomorrow!",
-                body: `Your payment of ₹${amount} to ${supplierName} is due tomorrow.`,
+                title: "Supplier bill due soon",
+                body: "Open SmartBill to review and record your payment.",
             },
             data,
             token: fcmToken,
@@ -99,7 +109,10 @@ export const sendDueBillNotification = async (
         if (isPermanentInvalidTokenError(error)) {
             await clearStaleFcmTokenIfUnchanged(userId, fcmToken);
         }
-        console.error("Error sending due-bill message:", error instanceof Error ? error.message : error);
+        console.error(
+            "Error sending due-bill message:",
+            error instanceof Error ? error.message : "unknown error"
+        );
         return { sent: false };
     }
 };

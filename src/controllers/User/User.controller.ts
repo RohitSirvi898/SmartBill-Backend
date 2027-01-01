@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import client from '../../config/twilio.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { ApiError } from '../../utils/ApiError.js';
@@ -166,9 +167,56 @@ export const refreshAccessToken = async (req: Request, res: Response, next: Next
 
 export const updateFcmToken = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-        const { fcmToken } = req.body;
+        const { fcmToken, expectedToken, expectedRegistrationId, registrationId } = req.body;
         if (fcmToken !== null && fcmToken !== undefined && typeof fcmToken !== "string") {
             throw new ApiError(400, "fcmToken must be a string or null");
+        }
+        if (expectedToken !== undefined && expectedToken !== null && typeof expectedToken !== "string") {
+            throw new ApiError(400, "expectedToken must be a string or null");
+        }
+        if (
+            expectedRegistrationId !== undefined &&
+            expectedRegistrationId !== null &&
+            typeof expectedRegistrationId !== "string"
+        ) {
+            throw new ApiError(400, "expectedRegistrationId must be a string or null");
+        }
+        if (
+            registrationId !== undefined &&
+            registrationId !== null &&
+            typeof registrationId !== "string"
+        ) {
+            throw new ApiError(400, "registrationId must be a string or null");
+        }
+
+        const isClearing =
+            fcmToken === null || (typeof fcmToken === "string" && !fcmToken.trim());
+
+        const hasExpectedToken = typeof expectedToken === "string" && expectedToken.trim().length > 0;
+        const hasExpectedRegId =
+            typeof expectedRegistrationId === "string" && expectedRegistrationId.trim().length > 0;
+
+        if (isClearing && (hasExpectedToken || hasExpectedRegId)) {
+            const exists = await UserModel.exists({ _id: req.user._id });
+            if (!exists) {
+                throw new ApiError(404, "User not found");
+            }
+            // Atomic conditional clear: prevents delayed logout/disable from wiping a newer
+            // registration even if the device re-registered the identical FCM token.
+            const filter: Record<string, unknown> = { _id: req.user._id };
+            if (hasExpectedToken) {
+                filter.fcmToken = expectedToken.trim();
+            }
+            if (hasExpectedRegId) {
+                filter.fcmRegistrationId = expectedRegistrationId.trim();
+            }
+            const result = await UserModel.updateOne(filter, {
+                $set: { fcmToken: null, fcmRegistrationId: null },
+            });
+            res.status(200).json(
+                new ApiResponse({ cleared: result.modifiedCount > 0 }, "FCM Token cleared conditionally")
+            );
+            return;
         }
 
         const user = await UserModel.findById(req.user._id);
@@ -176,13 +224,28 @@ export const updateFcmToken = async (req: Request, res: Response, next: NextFunc
             throw new ApiError(404, "User not found");
         }
 
-        if (fcmToken === null || (typeof fcmToken === "string" && !fcmToken.trim())) {
+        if (isClearing) {
             user.fcmToken = null as unknown as string;
-        } else if (typeof fcmToken === "string") {
-            user.fcmToken = fcmToken.trim();
+            user.fcmRegistrationId = null;
+            await user.save();
+            res.status(200).json(new ApiResponse({ fcmRegistrationId: null }, "FCM Token cleared successfully"));
+            return;
         }
 
-        await user.save();
+        if (typeof fcmToken === "string") {
+            const nextRegId =
+                typeof registrationId === "string" && registrationId.trim()
+                    ? registrationId.trim().slice(0, 128)
+                    : crypto.randomUUID();
+            user.fcmToken = fcmToken.trim();
+            user.fcmRegistrationId = nextRegId;
+            await user.save();
+            res.status(200).json(
+                new ApiResponse({ fcmRegistrationId: nextRegId }, "FCM Token synced successfully")
+            );
+            return;
+        }
+
         res.status(200).json(new ApiResponse({}, "FCM Token synced successfully"));
     } catch (error) {
         next(error);

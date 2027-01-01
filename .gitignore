@@ -80,6 +80,11 @@ web_modules/
 # One directory rule protects new providers without adding per-file entries.
 .secrets/
 
+# Local environment files (retain .env.example template)
+.env
+.env.*
+!.env.example
+
 # Private temporary upload storage
 tmp/
 

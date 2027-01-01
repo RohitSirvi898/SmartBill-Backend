@@ -17,6 +17,7 @@ export interface User extends Document {
     notification_lead_time:Number;
     deviceSessions: DeviceSession[];
     fcmToken?: string;
+    fcmRegistrationId?: string | null;
     generateAccessToken(deviceId?: string): string;
     generateAndSaveRefreshTokenForDevice(deviceId: string, deviceName?: string): Promise<string>;
     removeDeviceSession(deviceId: string): Promise<void>;
