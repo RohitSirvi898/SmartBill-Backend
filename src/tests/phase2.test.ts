@@ -230,15 +230,26 @@ describe('Phase 2 — Reliable Asynchronous OCR Pipeline', () => {
                 realGemini.OcrExtractionError
             );
 
+            expect(() =>
+                realGemini.parseAndValidateOcrResponse(
+                    JSON.stringify({
+                        supplier_name: '   ',
+                        invoice_number: null,
+                        invoice_date: '2026-02-31',
+                        total_amount: '',
+                    })
+                )
+            ).toThrow(realGemini.OcrExtractionError);
+
             const partial = realGemini.parseAndValidateOcrResponse(
                 JSON.stringify({
-                    supplier_name: '   ',
+                    supplier_name: 'Partial Vendor',
                     invoice_number: null,
                     invoice_date: '2026-02-31',
                     total_amount: '',
                 })
             );
-            expect(partial.supplier_name).toBeUndefined();
+            expect(partial.supplier_name).toBe('Partial Vendor');
             expect(partial.invoice_number).toBeUndefined();
             expect(partial.invoice_date).toBeUndefined();
             expect(partial.total_amount).toBeUndefined();

@@ -75,9 +75,26 @@ const inferMimeFromKey = (key: string): string | undefined => {
     return undefined;
 };
 
+const VALID_OCR_FAILURE_CODES = new Set<InvoiceFailureCode>([
+    "OCR_UNREADABLE",
+    "OCR_TIMEOUT",
+    "OCR_RATE_LIMITED",
+    "OCR_PROVIDER_ERROR",
+    "S3_FETCH_FAILED",
+    "INVALID_OBJECT",
+    "JOB_STALLED",
+    "UNKNOWN",
+]);
+
 const normalizeFailureCode = (error: unknown): InvoiceFailureCode => {
     if (error instanceof OcrExtractionError) {
         return error.code;
+    }
+    if (error && typeof error === "object" && "code" in error) {
+        const code = (error as { code?: unknown }).code;
+        if (typeof code === "string" && VALID_OCR_FAILURE_CODES.has(code as InvoiceFailureCode)) {
+            return code as InvoiceFailureCode;
+        }
     }
     if (error instanceof Error) {
         const msg = error.message.toLowerCase();
@@ -306,7 +323,7 @@ export const processInvoice = async (job: {
         );
 
         if (error instanceof OcrExtractionError && !error.retryable) {
-            throw new UnrecoverableError(error.message);
+            throw Object.assign(new UnrecoverableError(error.message), { code: error.code });
         }
         throw error;
     }

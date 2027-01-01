@@ -161,12 +161,29 @@ export const parseAndValidateOcrResponse = (rawText: string): ExtractedInvoiceFi
     }
 
     const obj = parsed as Record<string, unknown>;
-    return {
+    const extracted: ExtractedInvoiceFields = {
         supplier_name: sanitizeOptionalText(obj.supplier_name, MAX_MERCHANT_LENGTH),
         invoice_number: sanitizeOptionalText(obj.invoice_number, MAX_INVOICE_NUMBER_LENGTH),
         invoice_date: normalizeExtractedDate(obj.invoice_date),
         total_amount: normalizeExtractedAmount(obj.total_amount),
     };
+
+    // Entirely missing/invalid extraction must fail as OCR_UNREADABLE rather than
+    // entering manual review with zero useful fields. Partial results are preserved.
+    if (
+        extracted.supplier_name === undefined &&
+        extracted.invoice_number === undefined &&
+        extracted.invoice_date === undefined &&
+        extracted.total_amount === undefined
+    ) {
+        throw new OcrExtractionError(
+            "OCR_UNREADABLE",
+            "No invoice details could be extracted from the image",
+            false
+        );
+    }
+
+    return extracted;
 };
 
 export const extractedInvoiceData = async (
@@ -183,8 +200,11 @@ export const extractedInvoiceData = async (
         - invoice_date (string, format YYYY-MM-DD)
         - total_amount (number or string, remove currency symbols)
 
-        Return ONLY the raw JSON string. Do not use Markdown formatting (like \`\`\`json).
-        If a field is not found, return null for that key.
+        Rules:
+        - Extract ONLY text that is actually visible in the image. Never guess, invent, or hallucinate values.
+        - If the image is blank, unreadable, or does not contain an invoice/receipt, return null for ALL four keys.
+        - Return ONLY the raw JSON string. Do not use Markdown formatting (like \`\`\`json).
+        - If a specific field is not visibly present, return null for that key.
     `;
 
     const imagePart = {
